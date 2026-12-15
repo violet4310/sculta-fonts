@@ -1,0 +1,4 @@
+units("mm")
+plate = box(100, 62, 3, z0=0) | bevel(vertical, 4)
+_text = text3d("你好，世界\nこんにちは\nПривет & Hello!", height=10, depth=2, z0=2.5)
+sign = plate | add(_text) | mat("blue", color=(0.2, 0.42, 0.7))

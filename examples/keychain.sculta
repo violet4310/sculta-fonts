@@ -1,0 +1,4 @@
+units("mm")
+tag = box(84, 26, 3) | bevel(vertical, 4) | cut(cyl(3, 10), at=(-34, 0, 0))
+_label = text3d("平安喜乐", height=14, depth=2, font="思源黑体") | align(x, center, 5) | align(y, center, 0) | on(tag, gap=-0.5)
+keychain = tag | add(_label) | mat("red", color=(0.78, 0.16, 0.14))
