@@ -1,4 +1,4 @@
-"""python -m unittest discover tests   (needs Node.js and a CJK font)"""
+"""python -m unittest discover tests   (needs Node.js, a CJK font, uharfbuzz and python-bidi)"""
 import os
 import re
 import subprocess
@@ -36,10 +36,44 @@ class Expand(unittest.TestCase):
         self.assertEqual(sf.expand(src).count("\n"), src.count("\n") - 1)  # only the call itself is joined
 
     def test_errors(self):
-        for src in ('a = text3d("\U0002A6A5")', 'a = text3d("你", font="no-such-font")', 'a = text3d("你", bold=1)',
+        for src in ('a = text3d("\u0378")', 'a = text3d("你好", font="arialbd.ttf")', 'a = text3d("你", font="no-such-font")', 'a = text3d("你", bold=1)',
                     'a = text3d("　")'):
             with self.assertRaises(sf.TextError, msg=src):
                 sf.expand(src)
+
+
+class Shaping(unittest.TestCase):
+    """Windows only where a font is named: the expected glyphs depend on it."""
+
+    def order(self, text):
+        return "".join(c for c, _ in sf.visual_order(text))
+
+    def test_right_to_left_order(self):
+        self.assertEqual(self.order("אבג abc 12"), "abc 12 גבא")
+        self.assertEqual(self.order("abc (אב) d"), "abc (בא) d")
+        self.assertEqual([r for c, r in sf.visual_order("(אב)")], [True] * 4)  # mirrored brackets
+        self.assertEqual([r for c, r in sf.visual_order("אב (cd)") if c in "()"], [True, True])
+        self.assertEqual([r for c, r in sf.visual_order("אב ab (cd)") if c in "()"], [False, False])
+
+    def glyphs(self, text):
+        return [(name, round(adv)) for _, name, _, _, adv in sf.shape(text, sf.choose_fonts([text], None))]
+
+    def test_letters_join_and_combine(self):
+        alone = [self.glyphs(c)[0][0] for c in "بيت"]
+        joined = [name for name, _ in self.glyphs("بيت")][::-1]
+        self.assertTrue(all(a != b for a, b in zip(alone[:2], joined[:2])), (alone, joined))
+        self.assertLess(len(self.glyphs("क्ष")), 3)  # three characters, one conjunct
+
+    def test_plain_text_needs_no_shaping(self):
+        for text in ("你好，世界", "こんにちは", "Привет & Hello!", "안녕", "Café"):
+            self.assertFalse(sf.needs_shaping(text), text)
+        for text in ("مرحبا", "שלום", "नमस्ते", "สวัสดี", "မင်္ဂလာပါ"):
+            self.assertTrue(sf.needs_shaping(text), text)
+
+    def test_one_font_per_script(self):
+        fonts = sf.choose_fonts(["你好 مرحبا ปู่"], None)
+        for script in ("Hani", "Arab", "Thai"):
+            self.assertEqual(len({f for (_, s), f in fonts.items() if s == script}), 1, script)
 
 
 class Build(unittest.TestCase):
@@ -69,6 +103,11 @@ class Build(unittest.TestCase):
             yield "move" + kv.get("at", kv.get("center"))
         if "z0" in kv:
             yield f"align_z0({kv['z0']})"
+
+    def test_other_scripts_on_a_plate(self):
+        for text in ("مرحبا بالعالم", "שלום (עולם)", "नमस्ते दुनिया", "สวัสดี", "မင်္ဂလာပါ", "안녕하세요"):
+            _, lo, hi = build(f'box(140, 40, 3, z0=0) | add(text3d("{text}", height=10, depth=2, z0=2.5))')
+            self.assertAlmostEqual(hi[2], 4.5, delta=0.01, msg=text)
 
     def test_lists_lines_and_engraving(self):
         one = build('text3d("福", height=10, depth=2)')[0]

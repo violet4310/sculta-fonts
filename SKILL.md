@@ -1,6 +1,6 @@
 ---
 name: sculta-fonts
-description: Make 3D text in Chinese, Japanese, Korean, Cyrillic, lowercase, or any installed font with the Sculta (sculta-3d) modeling engine. Use when a Sculta script needs text3d() with characters outside A-Z 0-9 - . _ :, when Sculta reports "text3d: unsupported character(s)", or when the user wants a specific font on a 3D sign, keychain, nameplate, or label.
+description: Make 3D text in almost any language (Chinese, Japanese, Korean, Arabic, Hebrew, Hindi, Thai, Cyrillic, lowercase and more) or any installed font with the Sculta (sculta-3d) modeling engine. Use when a Sculta script needs text3d() with characters outside A-Z 0-9 - . _ :, when Sculta reports "text3d: unsupported character(s)", or when the user wants a specific font on a 3D sign, keychain, nameplate, or label.
 ---
 
 # Text in any font for Sculta
@@ -10,6 +10,8 @@ Sculta's built-in `text3d()` font has only `A-Z 0-9 space - . _ :`, and lowercas
 with `extrude2d()` outlines read from an installed font.
 
 Requires Python 3.8+ with `fonttools` (`pip install fonttools`) and Node.js 18+ (it runs `npx sculta-3d`).
+Scripts that join, combine or run right to left (Arabic, Hebrew, Hindi, Thai, Burmese, Tibetan, ...) also need
+`pip install uharfbuzz python-bidi`; the script says so when they are missing.
 
 ## Use
 
@@ -37,9 +39,12 @@ Requires Python 3.8+ with `fonttools` (`pip install fonttools`) and Node.js 18+ 
 - `text`, `height`/`h`/`size`, `depth`/`d`/`t`, `at`/`center`, `rot`/`rotate`, `z0` behave as in the built-in `text3d()`.
   `height` is the height of 国 (or of H, in fonts without Chinese). `rot` must be a literal `(x, y, z)`.
 - `\n` in the text starts a new line; lines are centred.
+- Type right-to-left and combining text in normal reading order. Do not reverse it or use presentation forms.
+  Texts with such scripts are centred on what is visible, because they reach far above or below the height of H.
 - `font` is a font file name (`"simkai.ttf"`), a path, a face in a collection (`"NotoSansCJK-Bold.ttc#2"`),
   or one of 思源黑体 微软雅黑 微软雅黑粗体 黑体 楷体 仿宋 等线粗体 隶书 行楷 魏碑.
-  Without it, Noto Sans SC is used if installed, then Microsoft YaHei Bold, then Hiragino Sans GB.
+  Without it, Noto Sans SC is used if installed, then Microsoft YaHei Bold, then Hiragino Sans GB. Text these lack gets
+  another installed font, chosen per script, so one text can mix languages. A named font is used for the whole text.
   Pass `font=` when the result must be the same on every machine.
 - Plain `A-Z 0-9` text without `font=` still uses Sculta's built-in font.
 

@@ -1,1 +1,5 @@
 fonttools>=4.40
+
+# Only for scripts that join, combine or run right to left (Arabic, Hebrew, Hindi, Thai, ...)
+uharfbuzz>=0.30
+python-bidi>=0.6

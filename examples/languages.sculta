@@ -1,4 +1,4 @@
 units("mm")
-plate = box(100, 62, 3, z0=0) | bevel(vertical, 4)
-_text = text3d("你好，世界\nこんにちは\nПривет & Hello!", height=10, depth=2, z0=2.5)
-sign = plate | add(_text) | mat("blue", color=(0.2, 0.42, 0.7))
+# Two touching parts, for two-colour printing. For one solid part, see keychain.sculta.
+plate = box(164, 80, 3, z0=0) | bevel(vertical, 4) | mat("blue", color=(0.1, 0.25, 0.5))
+text = text3d("你好   こんにちは   안녕하세요\nمرحبا   שלום   नमस्ते\nПривет   Γειά   Chào bạn\nสวัสดี   မင်္ဂလာပါ   བཀྲ་ཤིས་བདེ་ལེགས", height=10, depth=2, z0=3) | mat("white", color=(0.95, 0.95, 0.92))

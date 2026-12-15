@@ -9,18 +9,25 @@ TrueType/OpenType font. Everything else in the script is left untouched.
 
     a = text3d("你好", height=10, depth=2)
     b = text3d("Claude\\n你好", height=10, depth=2, font="simkai.ttf")
+    c = text3d("مرحبا", height=10, depth=2)
+
+Scripts whose letters join or combine, or run right to left (Arabic, Hebrew, Hindi,
+Thai, ...), also need: pip install uharfbuzz python-bidi
 
 Arguments after the script name go to `sculta eval --strict`. --expand writes the
 plain Sculta script instead of running it.
 """
 import functools
+import logging
 import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 from fontTools.pens.basePen import BasePen
 from fontTools.ttLib import TTFont
+from fontTools.unicodedata import script as script_of
 
 SCULTA = "sculta-3d@0.4.7"
 REF = 100.0  # outlines are built at this glyph height, then scaled to height=
@@ -44,7 +51,16 @@ FONTS = {
     "魏碑": ["STXINWEI.TTF"],
 }
 DEFAULT_FONTS = FONTS["思源黑体"] + FONTS["微软雅黑粗体"] + ["Hiragino Sans GB.ttc"]
+# Without font=, text the default font lacks is looked up here, then in every other installed font.
+FALLBACK_FONTS = [
+    "arialbd.ttf", "Arial Bold.ttf", "segoeuib.ttf",  # Vietnamese, Greek, Arabic, Hebrew, Armenian, Georgian
+    "malgunbd.ttf", "Nirmala.ttc#1", "NirmalaB.ttf", "LeelaUIb.ttf", "mmrtextb.ttf",  # Korean, Indic, Thai-Khmer, Burmese
+    "ebrimabd.ttf", "gadugib.ttf", "himalaya.ttf", "monbaiti.ttf",  # Ethiopic, Cherokee, Tibetan, Mongolian
+    "mvboli.ttf", "seguihis.ttf", "simsunb.ttf", "seguisym.ttf"]  # Thaana, Syriac, rare Chinese, symbols
 ALIASES = {"h": "height", "size": "height", "d": "depth", "t": "depth", "center": "at", "rotate": "rot"}
+
+
+logging.getLogger("fontTools").setLevel(logging.ERROR)  # no warnings about odd metadata in installed fonts
 
 
 class TextError(Exception):
@@ -67,21 +83,96 @@ def installed_fonts():
             for d in font_dirs() for root, _, files in os.walk(d) for f in files}
 
 
+class Font:
+    def __init__(self, path, face=0):
+        font = TTFont(path, fontNumber=face, lazy=True)
+        self.path, self.face = path, face
+        self.cmap = font.getBestCmap() or {}
+        self.upem = font["head"].unitsPerEm
+        self.order = font.getGlyphOrder()
+        # Variable CJK fonts often default to Thin, which is unprintable: use Bold.
+        bold = "fvar" in font and any(a.axisTag == "wght" for a in font["fvar"].axes)
+        self.location = {"wght": 700} if bold else {}
+        self.glyphs = font.getGlyphSet(location=self.location or None)
+
+    def has(self, chars):
+        return all(ord(c) in self.cmap for c in chars)
+
+    @functools.cached_property
+    def shaper(self):
+        import uharfbuzz
+        with open(self.path, "rb") as f:
+            font = uharfbuzz.Font(uharfbuzz.Face(f.read(), self.face))
+        font.set_variations(self.location)
+        return font
+
+
 @functools.lru_cache(None)
-def load_font(name):
-    """Return (cmap, glyph set). name: friendly name, font file name, or path; None for the default."""
-    for candidate in FONTS.get(name, [name]) if name else DEFAULT_FONTS:
-        file, _, face = candidate.partition("#")
-        path = file if os.path.isfile(file) else installed_fonts().get(file.lower())
-        if path:
-            break
-    else:
-        raise TextError(f"font not found: {name or 'default'}. Use a font file name, a path, or one of: "
-                        + ", ".join(FONTS))
-    font = TTFont(path, fontNumber=int(face or 0), lazy=True)
-    # Variable CJK fonts often default to Thin, which is unprintable: use Bold.
-    bold = "fvar" in font and any(a.axisTag == "wght" for a in font["fvar"].axes)
-    return font.getBestCmap(), font.getGlyphSet(location={"wght": 700} if bold else None)
+def open_font(spec):
+    """Font for "file", "path" or "file#face"; None if there is no such file."""
+    file, _, face = spec.partition("#")
+    path = file if os.path.isfile(file) else installed_fonts().get(file.lower())
+    return Font(path, int(face or 0)) if path else None
+
+
+def candidates(name):
+    """Fonts to look for a character in. name: friendly name, font file name, or path; None for automatic."""
+    if name:
+        font = next(filter(None, map(open_font, FONTS.get(name, [name]))), None)
+        if not font:
+            raise TextError(f"font not found: {name}. Use a font file name, a path, or one of: " + ", ".join(FONTS))
+        yield font
+        return
+    yield from filter(None, map(open_font, DEFAULT_FONTS + FALLBACK_FONTS))
+    for file in sorted(installed_fonts(), key=lambda f: ("bold" not in f, f)):
+        if file.endswith((".ttf", ".otf", ".ttc")) and not re.search("lastresort|notdef|blank", file):
+            try:
+                yield open_font(file)
+            except Exception:  # damaged or unsupported font file
+                continue
+
+
+def invisible(ch):
+    """Joiners, direction marks and variation selectors: no glyph needed."""
+    return unicodedata.category(ch) == "Cf" or ch == "\u034f" or "\ufe00" <= ch <= "\ufe0f"
+
+
+def with_scripts(chars):
+    """[(char, script)]. Punctuation, digits and marks take the script next to them."""
+    scripts = [None if script_of(c) in ("Zyyy", "Zinh", "Zzzz") else script_of(c) for c in chars]
+    last = next(filter(None, scripts), "Zyyy")
+    out = []
+    for ch, script in zip(chars, scripts):
+        last = script or last
+        out.append((ch, last))
+    return out
+
+
+def choose_fonts(lines, name):
+    """{(char, script): Font}. The letters of one script share a font if possible, so that they match and join."""
+    groups = {}
+    for line in lines:
+        for ch, script in with_scripts([c for c in line if not invisible(c)]):
+            groups.setdefault(script, {}).setdefault(ch)
+    fonts, missing = {}, set()
+    for script, chars in groups.items():
+        letters = [c for c in chars if script_of(c) == script] or list(chars)
+        main = next((f for f in candidates(name) if f.has(letters)), None)
+        for ch in chars:
+            font = main if main and main.has(ch) else next((f for f in candidates(name) if f.has(ch)), None)
+            fonts[ch, script] = font
+            if not font:
+                missing.add(ch)
+    if missing:
+        raise TextError((f"font {name} has" if name else "installed fonts have") + " no glyph for: "
+                        + " ".join(sorted(missing)))
+    return fonts
+
+
+def needs_shaping(text):
+    """Do letters join, combine or run right to left? Otherwise they can simply be put side by side."""
+    return any(unicodedata.bidirectional(c) in ("R", "AL", "AN") or unicodedata.category(c) in ("Mn", "Mc")
+               or script_of(c) in ("Mong", "Phag") for c in text if not invisible(c))
 
 
 class FlattenPen(BasePen):
@@ -255,38 +346,104 @@ def glyph_shapes(polys):
     return [simplify_shape(*s) for s in shapes]
 
 
-def line_shapes(text, cmap, glyphs, scale, mid, dy):
+def visual_order(line):
+    """[(char, right to left?)], from left to right."""
+    from bidi import get_display
+    # A bracket followed by a mark shows its direction: the mark ends up on its left if it runs right to left.
+    mark = "\u034f"
+    line = get_display("".join(c + mark if unicodedata.mirrored(c) else c for c in line if c != mark))
+    kinds = ["R" if unicodedata.bidirectional(c) in ("R", "AL") else unicodedata.bidirectional(c) for c in line]
+    i = 0
+    while i < len(line) - 1:
+        if line[i] == mark or (line[i + 1] == mark and unicodedata.mirrored(line[i])):
+            kinds[i:i + 2] = ["", "R"] if line[i] == mark else ["L", ""]
+            i += 1
+        i += 1
+    for i in reversed(range(len(line) - 1)):
+        if kinds[i] in ("NSM", "BN"):  # accents and joiners belong to the letter on their right
+            kinds[i] = kinds[i + 1]
+    return [(c, kind == "R") for c, kind in zip(line, kinds) if c != mark]
+
+
+def shape(line, fonts):
+    """Yield (font, glyph name, x, y, advance) in font units, using HarfBuzz."""
+    import uharfbuzz
+    order = visual_order(line)
+    runs = []
+    for (ch, script), (_, rtl) in zip(with_scripts([c for c, _ in order]), order):
+        font = fonts.get((ch, script)) or (runs[-1][0] if runs else None)
+        if runs and runs[-1][:3] == [font, script, rtl]:
+            runs[-1][3].append(ch)
+        else:
+            runs.append([font, script, rtl, [ch]])
+    for font, script, rtl, chars in runs:
+        if not font:
+            continue
+        buffer = uharfbuzz.Buffer()
+        buffer.add_str("".join(reversed(chars) if rtl else chars))
+        buffer.direction = "rtl" if rtl else "ltr"
+        buffer.script = script
+        buffer.guess_segment_properties()
+        uharfbuzz.shape(font.shaper, buffer)
+        for info, pos in zip(buffer.glyph_infos, buffer.glyph_positions):
+            yield font, font.order[info.codepoint], pos.x_offset, pos.y_offset, pos.x_advance
+
+
+def side_by_side(line, fonts):
+    for ch, script in with_scripts([c for c in line if not invisible(c)]):
+        font = fonts[ch, script]
+        name = font.cmap[ord(ch)]
+        yield font, name, 0, 0, font.glyphs[name].width
+
+
+def line_shapes(glyphs, em, base):
+    """Outlines of one line, centred in X. em: font size, base: y of the baseline."""
     shapes, pen_x = [], 0
-    for ch in text:
-        name = cmap[ord(ch)]
-        shapes += glyph_shapes([clean([((x + pen_x) * scale, (y - mid) * scale + dy) for x, y in c])
-                                for c in contours(glyphs, name, TOLERANCE / scale)])
-        pen_x += glyphs[name].width
+    for font, name, dx, dy, advance in glyphs:
+        scale = em / font.upem
+        shapes += glyph_shapes([clean([((x + dx) * scale + pen_x, (y + dy) * scale + base) for x, y in c])
+                                for c in contours(font.glyphs, name, TOLERANCE / scale)])
+        pen_x += advance * scale
     if not shapes:
         return []
     xs = [x for outer, _ in shapes for x, _ in outer]
-    shift = (max(xs) + min(xs)) / 2
-    move = lambda poly: [(x - shift, y) for x, y in poly]
+    return moved(shapes, -(max(xs) + min(xs)) / 2, 0)
+
+
+def moved(shapes, dx, dy):
+    move = lambda poly: [(x + dx, y + dy) for x, y in poly]
     return [(move(outer), [move(h) for h in holes]) for outer, holes in shapes]
 
 
 def text_shapes(text, font=None):
     """[(outer, [hole, ...]), ...] centred in XY, with 国 (or H, if absent) REF units tall."""
-    cmap, glyphs = load_font(font)
-    lines = text.split("\\n")
-    missing = sorted({ch for ch in "".join(lines) if ord(ch) not in cmap})
-    if missing:
-        raise TextError(f"font {font or 'default'} has no glyph for: {' '.join(missing)}")
-    ref = next((cmap[ord(c)] for c in "国H" + "".join(lines).strip() if ord(c) in cmap), None)
-    ys = [y for c in contours(glyphs, ref, 1) for _, y in c] if ref else []
+    lines = unicodedata.normalize("NFC", text).split("\\n")
+    fonts = choose_fonts(lines, font)
+    shaped = needs_shaping("".join(lines))
+    if shaped:
+        try:
+            import bidi, uharfbuzz  # noqa: E401, F401
+        except ImportError:
+            raise TextError(f'"{text}" needs two more packages: pip install uharfbuzz python-bidi') from None
+    # The first visible character's font sets the size and the baseline.
+    main = next((f for (ch, _), f in fonts.items() if not ch.isspace()), None)
+    ref = main and next((main.cmap[ord(c)] for c in "国H" if main.has(c)), None)
+    if main and not ref:
+        ref = next(main.cmap[ord(ch)] for (ch, _), f in fonts.items() if f is main and not ch.isspace())
+    ys = [y for c in contours(main.glyphs, ref, 1) for _, y in c] if ref else []
     if not ys:
         raise TextError(f'nothing to model in "{text}"')
-    scale, mid = REF / (max(ys) - min(ys)), (max(ys) + min(ys)) / 2
+    em = REF * main.upem / (max(ys) - min(ys))
+    mid = (max(ys) + min(ys)) / 2 * em / main.upem
     shapes = []
     for i, line in enumerate(lines):
-        shapes += line_shapes(line, cmap, glyphs, scale, mid, ((len(lines) - 1) / 2 - i) * LINE_PITCH)
+        shapes += line_shapes((shape if shaped else side_by_side)(line, fonts), em,
+                              ((len(lines) - 1) / 2 - i) * LINE_PITCH - mid)
     if not shapes:
         raise TextError(f'nothing to model in "{text}"')
+    if shaped:  # these scripts reach far above or below H: centre what is really there
+        ys = [y for outer, _ in shapes for _, y in outer]
+        shapes = moved(shapes, 0, -(max(ys) + min(ys)) / 2)
     return shapes
 
 
